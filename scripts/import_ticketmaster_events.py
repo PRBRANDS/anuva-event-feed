@@ -122,7 +122,49 @@ def ticketmaster_image(item):
     }
 
 
+def category_group(item):
+    """Normalize broad ticketing taxonomy into useful Anuva discovery categories."""
+    text = " ".join([
+        str(item.get("name") or ""),
+        str(item.get("info") or ""),
+        str(item.get("pleaseNote") or ""),
+    ]).lower()
+    classifications = item.get("classifications") or []
+    if classifications:
+        c = classifications[0]
+        text += " " + " ".join(str(c.get(k, {}).get("name") or "") for k in ("segment", "genre", "subGenre"))
+    rules = [
+        ("Nightlife", ("club", "nightclub", "night life", "dj set", "day party", "rooftop party", "dance party", "bar crawl", "rave", "lounge")),
+        ("Mixers & social", ("mixer", "networking", "singles", "social hour", "meetup", "meet-up", "speed dating", "social club")),
+        ("Shopping & fashion", ("shopping", "fashion", "runway", "fashion show", "vintage market", "boutique", "designer")),
+        ("Sports", ("sport", "basketball", "football", "baseball", "soccer", "hockey", "tennis", "wrestling", "boxing", "race", "marathon")),
+        ("Conferences", ("conference", "summit", "convention", "seminar", "symposium", "industry forum", "trade show")),
+        ("Food & drink", ("food", "wine tasting", "beer tasting", "brunch", "dinner", "culinary", "restaurant", "cocktail")),
+        ("Experiences", ("experience", "workshop", "class", "tour", "immersive", "escape room", "wellness")),
+        ("Concerts & shows", ("concert", "live music", "comedy", "theater", "theatre", "musical", "performance", "show", "festival")),
+        ("Neighborhood events", ("block party", "street festival", "neighborhood", "neighbourhood", "community day")),
+        ("Arts & culture", ("museum", "gallery", "exhibition", "art", "film", "culture")),
+        ("Markets", ("market", "craft fair", "makers")),
+        ("Outdoors", ("outdoor", "park", "hike", "walk", "nature")),
+    ]
+    for label, terms in rules:
+        if any(term in text for term in terms):
+            return label
+    return "Other events"
+
+
+def is_excluded_listing(item):
+    """Reject ticket add-ons and non-event inventory that pollute discovery."""
+    text = " ".join(str(item.get(k) or "") for k in ("name", "info", "pleaseNote")).lower()
+    bad = ("vip upsell", "package only", "must have a ga ticket", "merchandise", "parking pass",
+           "early entry only", "meet & greet package", "meet and greet package", "ticket insurance")
+    return any(term in text for term in bad)
+
+
 def to_anuva_event(item):
+    if is_excluded_listing(item):
+        return None
+
     dates = item.get("dates", {}).get("start", {})
     local_date = dates.get("localDate")
     if not local_date:
@@ -170,6 +212,7 @@ def to_anuva_event(item):
         "time": start_time or "See organizer listing",
         "location": location,
         "category": category,
+        "categoryGroup": category_group(item),
         "price": price_label(item),
         "description": description,
         "url": item.get("url") or "",
@@ -190,7 +233,9 @@ def to_anuva_event(item):
 
     # Free + DC priority
     event["isFree"] = is_likely_free(event)
-    event["priority"] = 10 if event["isFree"] else 0
+    low_price = min((float(r.get("min")) for r in (item.get("priceRanges") or []) if r.get("min") is not None), default=None)
+    event["isAffordable"] = event["isFree"] or (low_price is not None and low_price <= 25)
+    event["priority"] = 10 if event["isFree"] else (5 if event["isAffordable"] else 0)
     loc_lower = location.lower()
     if any(x in loc_lower for x in ["washington", " dc", "district of columbia"]):
         event["priority"] += 4
